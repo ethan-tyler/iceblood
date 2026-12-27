@@ -1095,7 +1095,10 @@ priv fn lower_set(mut r: Runner, p: Plan, ks: Vec<Keys>, pool: objstore.Pool) ->
     }
     // The columns pair up by position, so both sides are collected in order.
     let first: Option<u64> = .None
-    if left_leads(mut r, left, right) {
+    let leads: bool = left_leads(mut r, left, right)
+    // Neither side filters the other.
+    if kind == .ExceptAll && !leads { if counted_sides(mut r, kind, left, right, ids, left_ids, right_ids) is .Some(q) { return lower(mut r, q, ks, pool)? } }
+    if leads {
         let l: Pipe = lower(mut r, left, for_left, pool)?
         let a: u64 = finish(mut r, l, set_side(kind, left, left_ids), pool)?
         for_right = with_set_keys(mut r, for_right, a, left_ids, right, right_ids)?
@@ -1119,6 +1122,9 @@ priv fn lower_set(mut r: Runner, p: Plan, ks: Vec<Keys>, pool: objstore.Pool) ->
         }
     }
     let a: u64 = if first is .Some(x) { x } else { finish(mut r, l, set_side(kind, left, left_ids), pool)? }
+    if r.ctx.rows(a) + r.ctx.rows(b) >= LEAST_COUNTED_ROWS && !r.ctx.on_disk(a) && !r.ctx.on_disk(b) {
+        if counted_sides(mut r, kind, .Stored { table: a, ids: left_ids.clone() }, .Stored { table: b, ids: right_ids.clone() }, ids, left_ids, right_ids) is .Some(q) { return lower(mut r, q, ks, pool)? }
+    }
     let from: Since = begun(r, "$kind", pool)
     let t: u64 = exec.set_op(mut r.ctx, kind, a, b)?
     noted(mut r, short("$kind"), from, r.ctx.rows(t), [], pool)
