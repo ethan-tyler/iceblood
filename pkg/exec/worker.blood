@@ -81,6 +81,10 @@ pub struct Worker {
     priv ceded: CededTexts = CededTexts {},
     /// Pages that the worker's keys no longer need.
     priv spent: Vec<parquet.HeldPage> = [],
+    /// Whether the pages will fit, once it can tell, see [[Worker.outgrows_pages]].
+    priv pages_fit: Option<bool> = .None,
+    /// How many rows it has added to [[Context.holding_rows]].
+    priv told_rows: u64 = 0,
     /// Whether it makes room as soon as no string is in a page that the scan still reads.
     priv stalled: bool = false,
     /// The same of [[Worker.look_for_all]].

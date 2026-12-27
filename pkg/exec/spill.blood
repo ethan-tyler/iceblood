@@ -870,7 +870,7 @@ priv fn Worker.keeps_groups(w: Worker, cx: Context) -> bool {
     if w.pressed || cx.progs[w.branch].states.any(|s: StateSpec| -> bool { s.distinct }) { return false }
     // The strings of the groups stay until the last of them is written, so for a while they are there twice.
     let now: u64 = std.u64.saturating_add(cx.gathered.load(.Relaxed), cx.disk.held.kept.load(.Relaxed))
-    now < cx.disk.memory / 4 * 3 && cx.may_hold(FILE_BYTES, w.ended)
+    now < cx.disk.memory / 2 && cx.may_hold(FILE_BYTES, w.ended)
 }
 
 /// Keeps `bytes`, which have the groups from number `from` of [[Worker.saved]] on.
@@ -1670,8 +1670,24 @@ priv fn Context.cut_of(cx: Context, p: Prog, width: u64) -> Option<Cut> {
 /// each batch. This way, fewer stretches are as long as they may be.
 priv const FLUSH_ROWS: u64 = 262_144
 
-/// Workers hold pages until all have gathered one in so many bytes of what they may.
+/// Workers hold pages while all together gather up to one in so many bytes of what they may.
 priv const PAGES_PART: u64 = 2
+/// Once they have gathered this part, each tells how much it will be. Texts are better copied out while there are few.
+priv const TELLING_PART: u64 = 16
+
+/// Whether the pages that all workers hold take more than [[PAGES_PART]], or are likely to by the end of the scan.
+priv fn Worker.outgrows_pages(mut w: Worker, cx: Context, p: Prog) -> bool {
+    let (gathered, all): (u64, u64) = (cx.gathered.load(.Relaxed), cx.budget(p))
+    let more: u64 = std.u64.saturating_sub(w.passed + w.fed, w.told_rows)
+    let seen: u64 = cx.holding_rows.fetch_add(more, .Relaxed) + more
+    w.told_rows += more
+    if gathered <= all / TELLING_PART { return false }
+    if w.pages_fit is .None {
+        // What workers had gathered of ClickBench's URLs by then was about a third too little for the rows seen.
+        w.pages_fit = .Some(gathered.to_f64() / std.num.max(seen, 1).to_f64() * p.given.to_f64() <= (all / PAGES_PART / 8 * 5).to_f64())
+    }
+    w.pages_fit == .Some(false) || gathered > all / PAGES_PART
+}
 
 /// Makes room between batches when the workers have gathered what they may, or memory is `tight`.
 pub fn Worker.relieve(mut w: Worker, cx: Context, tight: bool) {
@@ -1687,7 +1703,7 @@ pub fn Worker.relieve(mut w: Worker, cx: Context, tight: bool) {
     // What it kept goes to files too then, see [[Worker.put_out]].
     w.pressed = tight
     // Pages take more than the strings in them, so those are copied before anything goes to disk.
-    if w.holds_pages(p) && (tight || cx.gathered.load(.Relaxed) > cx.budget(p) / PAGES_PART) {
+    if w.holds_pages(p) && (tight || w.outgrows_pages(cx, p)) {
         w.stalled = w.awaits_pages(p)
         if w.stalled { return }
         w.end_holding()
