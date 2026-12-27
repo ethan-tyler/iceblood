@@ -38,6 +38,7 @@ mcp/check.py
 mcp/oauth.py
 mcp/hostile.py 1 12 6
 ducklake/compare.py --rounds 6
+ducklake/codecs.py
 ducklake/encrypted.py 1 15
 ducklake/crashes.py
 ducklake/hostile.py

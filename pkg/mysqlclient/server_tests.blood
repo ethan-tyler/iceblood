@@ -140,7 +140,7 @@ test "Conn handles caching_sha2_password fast auth, AuthSwitchRequest, multi-res
     }
 }
 
-test "Conn handles caching_sha2_password fast auth (0x01 0x03) and rejects bad sequence" {
+test "Conn handles caching_sha2_password fast auth (0x01 0x03) and rejects a bad sequence and an impossible column count" {
     provide { mysqlclient.Host, std.sys.SystemFs, std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer std.sys.Net.close_quiet(move listener)
@@ -149,29 +149,34 @@ test "Conn handles caching_sha2_password fast auth (0x01 0x03) and rejects bad s
         let caps: u32 = CAP_LONG_PASSWORD | CAP_PROTOCOL_41 | CAP_TRANSACTIONS | CAP_SECURE_CONNECTION | CAP_MULTI_STATEMENTS | CAP_MULTI_RESULTS | CAP_PLUGIN_AUTH | CAP_DEPRECATE_EOF | CAP_CONNECT_WITH_DB
         scope {
             let srv: std.tasks.Task<(), std.tasks.NoError> = fork {
-                let s: Result<(), std.sys.IoError> = try {
-                    let fd: std.os.Fd = std.sys.Net.accept(listener)?
-                    defer std.sys.Net.close_quiet(move fd)
-                    let seq: u8 = 0
-                    srv_send_all(fd, frame_packet(mock_greeting("caching_sha2_password", scramble, caps), mut seq))?
-                    let (_, _) = srv_read_packet(fd)?
-                    seq = 2
-                    // Fast auth success: AuthMoreData (0x01 0x03) followed by OK.
-                    srv_send_all(fd, frame_packet([0x01, 0x03], mut seq))?
-                    srv_send_all(fd, frame_packet(mock_ok(0, 0x0002), mut seq))?
-                    // Query 1: reply with wrong sequence number (5 instead of 1).
-                    let (_, _) = srv_read_packet(fd)?
-                    let bad_seq: u8 = 5
-                    srv_send_all(fd, frame_packet(mock_ok(0, 0x0002), mut bad_seq))?
+                for impossible in [false, true] {
+                    let s: Result<(), std.sys.IoError> = try {
+                        let fd: std.os.Fd = std.sys.Net.accept(listener)?
+                        defer std.sys.Net.close_quiet(move fd)
+                        let seq: u8 = 0
+                        srv_send_all(fd, frame_packet(mock_greeting("caching_sha2_password", scramble, caps), mut seq))?
+                        let (_, _) = srv_read_packet(fd)?
+                        seq = 2
+                        // Fast auth success: AuthMoreData (0x01 0x03) followed by OK.
+                        srv_send_all(fd, frame_packet([0x01, 0x03], mut seq))?
+                        srv_send_all(fd, frame_packet(mock_ok(0, 0x0002), mut seq))?
+                        // Query 1: reply with wrong sequence number (5 instead of 1).
+                        let (_, _) = srv_read_packet(fd)?
+                        let next: u8 = if impossible { 1 } else { 5 }
+                        let columns: Vec<u8> = [0xfe, 0, 0, 0, 0, 0, 1, 0, 0]
+                        srv_send_all(fd, frame_packet(if impossible { columns } else { mock_ok(0, 0x0002) }, mut next))?
+                    }
+                    let _ = s is .Ok(_)
                 }
-                let _ = s is .Ok(_)
             }
             defer srv.join_ok()
             let cfg: Config = Config.parse("host=127.0.0.1 port=$port user=alice password=pw123 db=lake ssl_mode=disabled")?
-            let conn: Conn = Conn.connect(cfg)?
-            defer conn.close()
-            assert (try conn.query("SELECT 1")) is .Err(.Lost { .. })
-            assert !conn.is_open()
+            for _ in 0..2 {
+                let conn: Conn = Conn.connect(cfg)?
+                defer conn.close()
+                assert (try conn.query("SELECT 1")) is .Err(.Lost { .. })
+                assert !conn.is_open()
+            }
         }
     }
 }

@@ -33,7 +33,10 @@ input. Corpora, failures and logs stay in `$TMPDIR/iceblood-fuzz` (`--work`), so
 | `adbc` | What a server answers to the ADBC driver: heads, chunks, JSON and Arrow streams. The exported arrays are read as a C client would |
 | `ducklake` | A DuckLake catalog's SQLite file and its write-ahead log, whose checksums are made right |
 | `ducklake_rows` | What the tables of a DuckLake catalog in PostgreSQL say, as text: versions, paths, types, statistics, inlined rows |
-| `postgres` | All that a PostgreSQL server sends, from its login on |
+| `duckdb` | Edits of a DuckLake catalog in a DuckDB file, one for each codec, and its log. The checksums of blocks and entries are made right |
+| `mysql_rows` | The input of `ducklake_rows`, in MySQL |
+| `encrypted` | A data or delete file of a DuckLake table in the parts that are encrypted apart: footer, page headers and pages. The target encrypts them |
+| `postgres`, `mysql` | All that a server of PostgreSQL or MySQL sends, from its login on |
 | `geo` | GeoParquet's metadata in a Parquet file with geometries and a covering column |
 | `collation` | A language tag and texts. A text has the same key whatever was compared before |
 | `mcp` | Messages of a client of the MCP server and its headers. Each request gets one answer: JSON, with its id |

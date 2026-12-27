@@ -535,6 +535,7 @@ def lakes(into):
         db.sql("CREATE SCHEMA lake.other; CREATE TABLE lake.other.u (id INTEGER, v DOUBLE)")
         if name != 'inlined': db.sql('ALTER TABLE lake.other.u SET PARTITIONED BY (id)')
         db.sql('INSERT INTO lake.other.u SELECT i % 2, i / 3 FROM range(8) q(i)')
+        db.sql('CREATE VIEW lake.v AS SELECT id + 1 AS k, s FROM lake.t WHERE id > 2')
         if name == 'both': db.sql("DELETE FROM lake.t WHERE id = 6; UPDATE lake.t SET s = NULL WHERE id = 1")
         db.close()
         lite = sqlite3.connect(at)
@@ -571,21 +572,151 @@ def ducklake(put, lay):
                 put(f'{name}-log-{len(q)}', open(at, 'rb').read() + NEXT + open(at + '-wal', 'rb').read())
             lite.close()
 
-def ducklake_rows(put, lay):
-    import sqlite3, tempfile
+def told(at):
+    """The tables of the catalog in the SQLite file `at` as the target's text."""
+    import sqlite3
     def shown(v): return '\\N' if v is None else '\\x' + v.hex() if isinstance(v, bytes) else str(v)
+    lite, out = sqlite3.connect(at), []
+    for t, in lite.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").fetchall():
+        q = lite.execute(f'SELECT * FROM "{t}"')
+        all = q.fetchall()
+        out += [f'={t}', '\t'.join(c[0] + (':17' if any(isinstance(r[k], bytes) for r in all) else '') for k, c in enumerate(q.description))]
+        out += ['\t'.join(shown(v) for v in r) for r in all]
+    lite.close()
+    return '\n'.join(out).encode()
+
+def ducklake_rows(put, lay):
+    import tempfile
     with tempfile.TemporaryDirectory() as into:
         catalogs, files = lakes(into)
         lay(files)
-        for name, at in catalogs.items():
-            lite, out = sqlite3.connect(at), []
-            for t, in lite.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").fetchall():
-                q = lite.execute(f'SELECT * FROM "{t}"')
-                all = q.fetchall()
-                out += [f'={t}', '\t'.join(c[0] + (':17' if any(isinstance(r[k], bytes) for r in all) else '') for k, c in enumerate(q.description))]
-                out += ['\t'.join(shown(v) for v in r) for r in all]
-            lite.close()
-            put(name, '\n'.join(out).encode())
+        for name, at in catalogs.items(): put(name, told(at))
+
+def mysql_rows(put, lay): ducklake_rows(put, lay)
+
+def encrypted(put, lay):
+    """A lake whose files DuckDB encrypts, in the parts that have a nonce and a tag of their own. The target encrypts them again, all with one key."""
+    import duckdb, sqlite3, tempfile
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    KEY = b'0123456789abcdef'
+    def parts(b, key):
+        """Whether each part is encrypted, and its text."""
+        size = struct.unpack('<I', b[-8:-4])[0]
+        at, end, out = 4, len(b) - 8 - size, [(False, b[:4])]
+        def opened(at):
+            n = struct.unpack('<I', b[at:at + 4])[0]
+            return at + 4 + n, AESGCM(key).decrypt(b[at + 4:at + 16], b[at + 16:at + 4 + n], b'')
+        while at < end:
+            at, text = opened(at)
+            out.append((True, text))
+        about = b[end:end + 5]
+        assert about == b'\x1c\x1c\0\0\0'
+        at, text = opened(end + 5)
+        assert at == len(b) - 8
+        return out + [(False, about), (True, text)]
+    def sealed(all):
+        out = []
+        for k, (secret, text) in enumerate(all):
+            nonce = bytes([k % 256]) + bytes(11)
+            out.append(struct.pack('<I', len(text) + 28) + nonce + AESGCM(KEY).encrypt(nonce, text, b'') if secret else text)
+        size = len(out[-1]) + len(out[-2])
+        return b''.join(out) + struct.pack('<I', size) + b'PARE', size
+    with tempfile.TemporaryDirectory() as into:
+        at, data = into + '/c.sqlite', into + '/d'
+        db = duckdb.connect()
+        db.sql(f"INSTALL ducklake; INSTALL sqlite; ATTACH 'ducklake:sqlite:{at}' AS lake (DATA_PATH '{data}', ENCRYPTED, DATA_INLINING_ROW_LIMIT 0)")
+        db.sql('CREATE TABLE lake.t (id INTEGER, s VARCHAR, l BIGINT, a INTEGER[]); CREATE SCHEMA lake.other; CREATE TABLE lake.other.u (id INTEGER, v DOUBLE)')
+        for k, (codec, version) in enumerate([('uncompressed', 1), ('snappy', 2), ('zstd', 1), ('uncompressed', 2)]):
+            db.sql(f"CALL lake.set_option('parquet_compression', '{codec}')")
+            db.sql(f"CALL lake.set_option('parquet_version', '{version}')")
+            text = "'row ' || i % 3" if k % 2 else "'row ' || i"
+            db.sql(f"INSERT INTO lake.t SELECT i, {text}, CASE WHEN i % 4 > 0 THEN i * 1000003 END, [i, NULL] FROM range({k * 12}, {k * 12 + 12}) q(i)")
+        db.sql('INSERT INTO lake.other.u SELECT i % 2, i / 3 FROM range(8) q(i)')
+        db.sql('DELETE FROM lake.t WHERE id % 5 = 3')
+        db.close()
+        lite = sqlite3.connect(at)
+        lite.execute("UPDATE ducklake_metadata SET value = '/w/' WHERE key = 'data_path'")
+        files = []
+        for kind in ['data', 'delete']:
+            for k, path, table, key in lite.execute(f'SELECT {kind}_file_id, path, table_id, encryption_key FROM ducklake_{kind}_file ORDER BY 1').fetchall():
+                place = next(d for d in ['main/t', 'other/u'] if os.path.exists(f'{data}/{d}/{path}'))
+                all = parts(open(f'{data}/{place}/{path}', 'rb').read(), base64.b64decode(key))
+                b, size = sealed(all)
+                n = len(files) + 1
+                files.append((f'/w/{place}/{kind}-{k}.parquet', b))
+                put(f'{kind}-{k}', bytes([n - 1]) + NEXT.join((b's' if secret else b'r') + text for secret, text in all))
+                lite.execute(f'UPDATE ducklake_{kind}_file SET path = ?, encryption_key = ?, file_size_bytes = ?, footer_size = ? WHERE {kind}_file_id = ?', (f'{kind}-{k}.parquet', base64.b64encode(KEY).decode(), f'@size{n}@', f'@footer{n}@', k))
+        lite.commit()
+        lite.close()
+        lay([('catalog', told(at))] + files)
+
+def duckdb(put, lay):
+    """Catalogs in DuckDB's own files, small blocks, with tables of every type and codec beside them, since all tables of a file are read. The
+    logs are of changes after the last checkpoint."""
+    import duckdb, shutil, tempfile
+    kinds = ("i::INTEGER i, (i * 1000003)::BIGINT b, (i % 7)::HUGEINT h, (i % 9)::UTINYINT t, i / 7::DOUBLE d, (i / 4)::FLOAT f, 'row ' || (i % 50) || repeat('q', (i % 30)::INTEGER) s, "
+             "CASE WHEN i % 3 = 0 THEN NULL ELSE i END n, [i, NULL, i + 1] l, {'a': i, 'b': 'v' || i} r, MAP {i: 'm'} m, i % 2 = 0 y, (i / 8)::DECIMAL(9, 3) c, (i / 8)::DECIMAL(30, 3) e, "
+             "DATE '2024-01-01' + i::INTEGER da, TIMESTAMP '2024-01-01' + i * INTERVAL 1 SECOND ts, 'ab'::BLOB x, [i, 2]::INTEGER[2] ar, i * INTERVAL 1 DAY iv, md5(i::VARCHAR)::UUID u")
+    rare = ("{'k': [i, 2], 'n': NULL, 'd': 1.5::DECIMAL(4, 1), 't': TIMESTAMP '2024-01-01', 'b': 'ab'::BLOB}::VARIANT va, make_timestamp(i)::TIMESTAMP_S tss, make_timestamp(i)::TIMESTAMP_MS tsm, make_timestamp(i)::TIMESTAMP_NS tsn, "
+            "'2024-01-01 00:00:00+00'::TIMESTAMPTZ tz, '10:00:00+01'::TIMETZ tt, '10:00:00'::TIME ti, '101'::BIT bi, i::BIGNUM bg, i::UHUGEINT uh, i::UBIGINT ub, i::USMALLINT us, i::UINTEGER ui, i::TINYINT ti1, i::SMALLINT si, [[i], NULL, []] ll, NULL::INTEGER nu")
+    with tempfile.TemporaryDirectory() as into:
+        files, number = [], 0
+        def lake(name, how, then):
+            nonlocal number
+            at, data = f'{into}/{name}.ducklake', f'{into}/{name}'
+            db = duckdb.connect()
+            db.sql(f"INSTALL ducklake; ATTACH '{at}' AS f (BLOCK_SIZE 16384); CREATE TABLE f.gone (i INTEGER); DROP TABLE f.gone; DETACH f")
+            db.sql(f"ATTACH 'ducklake:{at}' AS lake (DATA_PATH '{data}', {how})")
+            db.sql('CREATE TABLE lake.t (id INTEGER, s VARCHAR, big BIGINT, r STRUCT(k INTEGER, v VARCHAR))')
+            db.sql("INSERT INTO lake.t SELECT i, 'row ' || i, i * 1000003, {k: i, v: 'x'} FROM range(16) q(i)")
+            db.sql("INSERT INTO lake.t VALUES (20, 'late', NULL, NULL), (21, NULL, 4, {k: 1, v: NULL}); DELETE FROM lake.t WHERE id % 5 = 3")
+            db.sql('CREATE SCHEMA lake.other; CREATE TABLE lake.other.u (id INTEGER, v DOUBLE); INSERT INTO lake.other.u SELECT i % 2, i / 3 FROM range(8) q(i)')
+            db.sql(f"DETACH lake; ATTACH '{at}' AS f; SET checkpoint_threshold = '1TB'; PRAGMA disable_checkpoint_on_shutdown")
+            for kind in ['data', 'delete']:
+                for k, path in db.sql(f'SELECT {kind}_file_id, path FROM f.ducklake_{kind}_file').fetchall():
+                    new = os.path.join(os.path.dirname(path), f'{kind}-{k}.parquet')
+                    d = next(d for d in [data + '/main/t', data + '/other/u'] if os.path.exists(os.path.join(d, path)))
+                    os.rename(os.path.join(d, path), os.path.join(d, new))
+                    db.sql(f"UPDATE f.ducklake_{kind}_file SET path = '{new}' WHERE {kind}_file_id = {k}")
+            db.sql(f"UPDATE f.ducklake_metadata SET value = '/w/{name}/' WHERE key = 'data_path'")
+            then(db)
+            db.sql('CHECKPOINT f')
+            files.append((f'/w/{number}.db', open(at, 'rb').read()))
+            put(name, bytes([number]))
+            for k, change in enumerate(LOGGED if number < 2 else []):
+                db.sql(change)
+                log = open(at + '.wal', 'rb').read()
+                put(f'{name}-log-{k}', bytes([number]) + b''.join(NEXT + p for p in entries(log)))
+            db.close()
+            for d, _, names in sorted(os.walk(data)): files.extend((f'/w/{name}/{os.path.relpath(os.path.join(d, f), data)}', open(os.path.join(d, f), 'rb').read()) for f in sorted(names))
+            number += 1
+        lake('files', 'DATA_INLINING_ROW_LIMIT 0', lambda db: None)
+        lake('inlined', 'DATA_INLINING_ROW_LIMIT 20', lambda db: db.sql('DELETE FROM f.ducklake_file_column_stats WHERE column_id = 1'))
+        for codec in ['uncompressed', 'rle', 'bitpacking', 'dictionary', 'fsst', 'dict_fsst', 'zstd', 'alp', 'alprd', 'roaring', 'auto']:
+            def fill(db):
+                db.sql(f"PRAGMA force_compression = '{codec}'")
+                db.sql(f"CREATE TABLE f.kinds AS SELECT {kinds} FROM range({3000 if codec in ('auto', 'roaring') else 300}) q(i)")
+                db.sql("CREATE TABLE f.long AS SELECT repeat('long', 9000 * i::INTEGER) s FROM range(3) q(i); DELETE FROM f.kinds WHERE i % 11 = 3")
+                if codec == 'auto': db.sql(f"CREATE TABLE f.rare AS SELECT {rare} FROM range(40) q(i)")
+            lake(codec, 'DATA_INLINING_ROW_LIMIT 3', fill)
+        lay(files)
+
+# Changes that DuckDB's log has every kind of entry for.
+LOGGED = ["UPDATE f.ducklake_schema SET schema_name = 'another' WHERE schema_name = 'other'", 'DELETE FROM f.ducklake_file_column_stats WHERE column_id = 2',
+          "CREATE TABLE f.fresh (i INTEGER, s VARCHAR, l INTEGER[], r STRUCT(a INTEGER, b VARCHAR[]), m MAP(INTEGER, VARCHAR), a INTEGER[2], d DECIMAL(20, 2), x BLOB, v VARIANT); "
+          "INSERT INTO f.fresh SELECT i, 's' || i, [i, NULL], {a: i, b: ['q']}, MAP {i: 'm'}, [i, 1], i, 'ab', {'k': [i]}::VARIANT FROM range(5) q(i); INSERT INTO f.fresh (i) VALUES (NULL)",
+          'DROP TABLE f.fresh; CREATE TABLE f.fresh AS SELECT i, i % 3 = 0 AS y FROM range(3000) q(i); BEGIN; DELETE FROM f.fresh WHERE i = 4; UPDATE f.fresh SET y = NULL WHERE i = 5; COMMIT']
+
+def entries(log):
+    """The parts of a DuckDB log: its start and what is in each frame, or the rest of one without frames."""
+    at = log.index(b'\xff\xff') + 2
+    parts = [log[:at]]
+    if log[5] == 1: return parts + [log[at:]]
+    while at + 16 <= len(log):
+        n = int.from_bytes(log[at:at + 8], 'little')
+        parts.append(log[at + 16:at + 16 + n])
+        at += 16 + n
+    return parts
 
 def postgres(put):
     def msg(kind, body=b''): return kind + struct.pack('>I', len(body) + 4) + body
@@ -612,6 +743,42 @@ def postgres(put):
     key = hmac.digest(hashlib.pbkdf2_hmac('sha256', b'p', salt, rounds), b'Server Key', 'sha256')
     said = b','.join([b'n=,r=' + SCRAM_NONCE, first, b'c=biws,r=' + nonce])
     put('scram', b'\x80' + NEXT.join([offer, auth(11, first), auth(12, b'v=' + base64.b64encode(hmac.digest(key, said, 'sha256'))) + trust, one, two, begun]))
+
+PACKET = b'<~>'
+
+def mysql(put):
+    def counted(b): return (bytes([len(b)]) if len(b) < 251 else b'\xfc' + struct.pack('<H', len(b))) + b
+    def greet(plugin, caps=0x81fff7ff): return (b'\x0a8.4.0\0' + struct.pack('<I', 7) + b'abcdefgh\0' + struct.pack('<HBHH', caps & 0xffff, 45, 2, caps >> 16) + b'\x15' + bytes(10) + b'ijklmnopqrst\0' + plugin + b'\0')
+    def done(kind=0, status=2): return bytes([kind, 0, 0]) + struct.pack('<HH', status, 0)
+    def column(name, kind=0xfd, charset=45): return counted(b'def') + b'\0\0\0' + counted(name) + b'\0\x0c' + struct.pack('<HIBHBH', charset, 255, kind, 0, 0, 0)
+    def table(names, *rows, status=2, old=False):
+        end = b'\xfe\0\0' + struct.pack('<H', status) if old else done(0xfe, status)
+        return [bytes([len(names)])] + [column(*n) for n in names] + ([end] if old else []) + [b''.join(b'\xfb' if v is None else counted(v) for v in r) for r in rows] + [end]
+    def raw(packets, first): return b''.join(struct.pack('<I', len(p))[:3] + bytes([(first + i) % 256]) + p for i, p in enumerate(packets))
+    def lay(name, how, steps, login=1):
+        # The numbers go on through the login and begin again with each statement.
+        put(name, bytes([how | 64]) + NEXT.join(PACKET.join(s) for s in steps))
+        at, out = 0, []
+        for k, s in enumerate(steps):
+            out.append(raw(s, at if k <= login else 1))
+            at += len(s) + 1
+        put(name + '-raw', bytes([how]) + NEXT.join(out))
+    wrong = [b'\xff\x7a\x04#42S02no such table']
+    for old in [False, True]:
+        caps = 0x80fff7ff if old else 0x81fff7ff
+        one = table([(b'a', 3, 63), (b'b',)], [b'1', None], [b'2', 'é'.encode() * 200], old=old)
+        two = table([(b'x', 0xfc, 63)], [b'\0\xff'], status=10, old=old) + table([(b'f', 5, 63), (b'g', 4, 63)], [b'1.5', b'-2e3'], old=old)
+        begun = [done(0, 3)]
+        n = '-eof' if old else ''
+        for step in [0, 1, 7]: lay(f'native-{step}{n}', 128 + step, [[greet(b'mysql_native_password', caps)], [done()], one, two, begun])
+        lay('fast' + n, 128, [[greet(b'caching_sha2_password', caps)], [b'\x01\x03', done()], one, wrong, begun])
+        lay('switched' + n, 128, [[greet(b'caching_sha2_password', caps)], [b'\xfemysql_native_password\0' + b'S' * 20 + b'\0'], [done()], one, two, begun], 2)
+        lay('open' + n, 128, [[greet(b'mysql_clear_password', caps)], [done()], [done(0, 10)] + one, two, begun])
+        lay('none' + n, 0, [[greet(b'mysql_native_password', caps & ~0x800)], [done()], one, two, begun])
+    lay('full', 128, [[greet(b'caching_sha2_password')], [b'\x01\x04']])
+    lay('refused', 128, [[greet(b'mysql_native_password')], [b'\xff\x15\x04#28000Access denied']])
+    lay('at-once', 128, [[b'\xff\x10\x04Too many connections']])
+    lay('tls', 0, [[greet(b'mysql_native_password')], [bytes(40)]])
 
 def geo(put, lay):
     def point(x, y): return struct.pack('<BIdd', 1, 1, x, y)
@@ -711,7 +878,7 @@ if __name__ == '__main__':
     if target == 'catalog':
         with open(into + '.dict', 'w') as f: f.write('\n'.join(f'"{w}"' for w in ['9223372036854775807', '18446744073709551615', '-1', 'null', '[]', '{}', '\\"\\"', '1e999', 'file:///', 'http://store:9000/', 'gs://', 'abfss://', '../', '%', '\\\\ud83d', '\\xc3\\xa9', 'next-page-token',
             'gcs.oauth2.token', 'gcs.oauth2.token-expires-at', 'adls.sas-token.x', 'adls.sas-token-expires-at-ms.x', 'client.refresh-credentials-endpoint', 's3.signer.uri', 's3.remote-signing-enabled', 'write.data.path', 'expires_on', 'expires_in']))
-    if target == 'ducklake_rows':
+    if target in ['ducklake_rows', 'mysql_rows']:
         with open(into + '.dict', 'w') as f: f.write('\n'.join(f'"{w}"' for w in ['9223372036854775807', '-9223372036854775808', '18446744073709551615', '-1', '\\x09', '\\x0a', '\\\\N', '\\\\x', '1e999', '../', '/w/', 's3://', 'NaN', 'int8', 'int128', 'decimal(38,38)', 'list', 'struct',
             'map', 'variant', 'geometry', 'timestamptz_ns', 'uuid', 'time_tz', 'bucket(4)', 'month', 'hour', 'identity', 'parquet', 'puffin']))
     if target == 'geo':

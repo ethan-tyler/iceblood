@@ -157,7 +157,7 @@ pub fn walk_pages_in(file: [u8], start: u64, end: u64, rows: u64, crypto: Option
     let before: u64 = 0
     let row: u64 = 0
     let at: u64 = start
-    let ord: u16 = 0
+    let ord: u64 = 0
     let saw_dict: bool = false
     while at < end {
         let (h, next): (PageHeader, u64) = if crypto is .Some(cc) {

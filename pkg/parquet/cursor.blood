@@ -257,8 +257,8 @@ pub struct ColumnCursor {
     priv chunk_home: u64,
     priv dict_home: u64,
     priv crypto: Option<ChunkCrypto> = .None,
-    priv data_page_ord: u16 = 0,
-    priv page_ord: u16 = 0,
+    priv data_page_ord: u64 = 0,
+    priv page_ord: u64 = 0,
     priv sc: QueryScratch,
     priv name: str,
     priv held: Held = Held {},
@@ -276,7 +276,7 @@ pub fn chunk_spec(meta: FileMetaData, rg: u64, col: u64) -> ChunkSpec fails { Er
     let rep: RepetitionType = meta.leaves[col].repetition
     if rep == .Repeated { fail .UnsupportedSchema { msg: "repeated columns are not supported" } }
     let .Some(cm) = meta.row_groups[rg].columns[col].meta_data else { fail .InvalidPage }
-    let cc: Option<ChunkCrypto> = if meta.crypto is .Some(fc) { .Some(ChunkCrypto { file: fc.clone(), row_group: rg.to_u16(), column: col.to_u16() }) } else { .None }
+    let cc: Option<ChunkCrypto> = if meta.crypto is .Some(fc) { .Some(ChunkCrypto { file: fc.clone(), row_group: rg, column: col }) } else { .None }
     ChunkSpec {
         name: meta.leaves[col].name.clone(),
         codec: cm.codec,
@@ -298,7 +298,7 @@ pub fn leveled_spec(meta: FileMetaData, rg: u64, col: u64) -> ChunkSpec fails { 
     let .Some(cm) = meta.row_groups[rg].columns[col].meta_data else { fail .InvalidPage }
     let leaf: view LeafColumn = meta.leaves[col]
     if cm.num_values < 0 { fail .InvalidPage }
-    let cc: Option<ChunkCrypto> = if meta.crypto is .Some(fc) { .Some(ChunkCrypto { file: fc.clone(), row_group: rg.to_u16(), column: col.to_u16() }) } else { .None }
+    let cc: Option<ChunkCrypto> = if meta.crypto is .Some(fc) { .Some(ChunkCrypto { file: fc.clone(), row_group: rg, column: col }) } else { .None }
     ChunkSpec {
         name: meta.leaves[col].name.clone(),
         codec: cm.codec,
@@ -475,7 +475,7 @@ priv fn cursor_next_page(mut c: ColumnCursor, file: Source) fails { Error } {
         while c.page_at < c.pages.len() && c.pages[c.page_at].rows == 0 { c.page_at += 1 }
         if c.page_at >= c.pages.len() { fail .Truncated }
         let p: PageRef = c.pages[c.page_at]
-        c.page_ord = c.page_at.to_u16()
+        c.page_ord = c.page_at
         c.page_at += 1
         // The header is parsed only if the page is decoded.
         c.hdr = .None
@@ -508,7 +508,7 @@ priv fn cursor_next_page(mut c: ColumnCursor, file: Source) fails { Error } {
             continue
         }
         if hdr.page_type == .IndexPage { continue }
-        let ord: u16 = c.data_page_ord
+        let ord: u64 = c.data_page_ord
         c.data_page_ord += 1
         let rows: u64 = data_page_num_values(hdr)?
         if rows > c.rows_left { fail .InvalidPage }

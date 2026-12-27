@@ -8,8 +8,6 @@ priv const DUCK_HEADER_SIZE: u64 = 4096
 priv const DUCK_DB_HDR1: u64 = 4096
 priv const DUCK_DB_HDR2: u64 = 8192
 priv const DUCK_DATA_START: u64 = 12288
-priv const DUCK_META_SUB_STRIDE: u64 = 4088
-priv const DUCK_META_PAYLOAD: u64 = 4080
 priv const DUCK_INVALID_PTR: u64 = 0xffff_ffff_ffff_ffff
 priv const DUCK_END_FIELD: u16 = 0xffff
 
@@ -145,7 +143,22 @@ priv struct DuckFile {
     priv block_alloc_size: u64,
     priv vector_size: u64,
     priv ser_compat: u64,
+    /// How much was decoded so far, and the most that may be, see [[duck_take]].
+    priv taken: std.sync.Atomic<u64>,
+    priv most: u64,
 }
+
+/// The most that is decoded of `len` bytes, in values of 8 bytes. Runs of equal values take next to no space, so damaged counts could
+/// ask for any number of them.
+priv fn most_values(len: u64) -> u64 { 16_777_216 + len * 16 }
+
+/// Counts `n` values before they are decoded.
+priv fn duck_take(f: DuckFile, n: u64) fails { Bad } {
+    if n > f.most || f.taken.fetch_add(n, .Relaxed) > f.most - n { fail corrupt("DuckDB file has impossible counts") }
+}
+
+/// Counts a text of `len` bytes.
+priv fn duck_take_text(f: DuckFile, len: u64) fails { Bad } { duck_take(f, 1 + len / 8)? }
 
 priv fn parse_duck_file(move bytes: Vec<u8>) -> DuckFile fails { Bad } {
     if bytes.len() < DUCK_DATA_START || !is_duckdb_bytes(bytes) {
@@ -189,15 +202,21 @@ priv fn parse_duck_file(move bytes: Vec<u8>) -> DuckFile fails { Bad } {
     if best_alloc < 16_384 || best_alloc > 16 * 1024 * 1024 {
         fail corrupt("DuckDB block allocation size $best_alloc is out of range")
     }
+    if best_vec < 64 || best_vec > 1_048_576 || (best_vec & (best_vec - 1)) != 0 { fail corrupt("DuckDB vector size $best_vec is out of range") }
+    let most: u64 = most_values(bytes.len())
+    let blocks: u64 = (bytes.len() - DUCK_DATA_START) / best_alloc
     DuckFile {
         bytes: move bytes,
         version: version,
         iteration: best_iter,
         meta_block: best_meta,
-        block_count: best_blocks,
+        // The end of the file can be missing blocks that are free.
+        block_count: std.num.min(best_blocks, blocks),
         block_alloc_size: best_alloc,
         vector_size: best_vec,
         ser_compat: best_ser,
+        taken: std.sync.Atomic.new(0u64),
+        most: most,
     }
 }
 
@@ -217,9 +236,13 @@ priv fn duck_block_payload(f: DuckFile, block_id: i64) -> [u8] fails { Bad } {
     f.bytes[off + 8..end]
 }
 
+/// A block for metadata has 64 parts of a multiple of 8 bytes each: 4088 in blocks of 256 KiB, 248 in the smallest ones.
+priv fn duck_meta_stride(f: DuckFile) -> u64 { (f.block_alloc_size - 8) / 64 / 8 * 8 }
+
 /// Follows a DuckDB `MetadataManager` sub-block chain starting at `ptr` and returns the concatenated stream.
 priv fn duck_meta_chain(f: DuckFile, ptr: DuckMetaPtr) -> Vec<u8> fails { Bad } {
     if ptr.block_pointer == DUCK_INVALID_PTR { return [] }
+    let stride: u64 = duck_meta_stride(f)
     let out: Vec<u8> = []
     let cur: u64 = ptr.block_pointer
     let first: bool = true
@@ -228,18 +251,19 @@ priv fn duck_meta_chain(f: DuckFile, ptr: DuckMetaPtr) -> Vec<u8> fails { Bad } 
     while cur != DUCK_INVALID_PTR {
         hops += 1
         if hops > max_hops { fail corrupt("DuckDB metadata chain contains a cycle") }
+        duck_take_text(f, stride)?
         let sub: u64 = (cur >> 56) & 0xff
         let bid: u64 = cur & 0x00ff_ffff_ffff_ffff
         let payload: [u8] = duck_block_payload(f, bid.to_i64())?
-        let sub_off: u64 = sub * DUCK_META_SUB_STRIDE
-        if sub_off + DUCK_META_SUB_STRIDE > payload.len() {
+        let sub_off: u64 = sub * stride
+        if sub_off + stride > payload.len() {
             fail corrupt("DuckDB metadata sub-block $sub on block $bid is out of bounds")
         }
         let nxt: u64 = std.bytes.load_u64_le(payload, sub_off)
         let start: u64 = if first && ptr.offset.to_u64() >= 8 { ptr.offset.to_u64() } else { 8 }
         first = false
-        if start > DUCK_META_SUB_STRIDE { fail corrupt("DuckDB metadata offset $start exceeds sub-block size") }
-        out.push_bytes(payload[sub_off + start..sub_off + DUCK_META_SUB_STRIDE])
+        if start > stride { fail corrupt("DuckDB metadata offset $start exceeds sub-block size") }
+        out.push_bytes(payload[sub_off + start..sub_off + stride])
         cur = nxt
     }
     out
@@ -250,6 +274,30 @@ priv fn duck_meta_chain(f: DuckFile, ptr: DuckMetaPtr) -> Vec<u8> fails { Bad } 
 priv struct DuckDeser {
     priv data: Vec<u8>,
     priv pos: u64 = 0,
+    /// As in [[DuckFile]], for vectors that are in the stream itself.
+    priv taken: u64 = 0,
+    priv most: u64 = 16_777_216,
+    /// How many types, values or vectors the one being read is in.
+    priv depth: u64 = 0,
+}
+
+/// No type of a catalog comes near this, and each level takes some of the stack.
+priv const DUCK_MOST_DEPTH: u64 = 64
+
+/// A reader of `data` that may decode what is left of `f`. When it is done, `duck_take(f, d.taken)` counts that.
+priv fn duck_deser(f: DuckFile, move data: Vec<u8>) -> DuckDeser {
+    DuckDeser { data: move data, most: std.u64.saturating_sub(f.most, f.taken.load(.Relaxed)) }
+}
+
+priv fn dd_take(mut d: DuckDeser, n: u64) fails { Bad } {
+    if n > d.most - d.taken { fail corrupt("DuckDB binary stream has impossible counts") }
+    d.taken += n
+}
+
+/// Goes into a nested object. Take 1 from `d.depth` after it.
+priv fn dd_deeper(mut d: DuckDeser) fails { Bad } {
+    d.depth += 1
+    if d.depth > DUCK_MOST_DEPTH { fail corrupt("DuckDB binary stream is nested too deeply") }
 }
 
 priv fn dd_at_end(d: DuckDeser) -> bool { d.pos >= d.data.len() }
@@ -410,6 +458,7 @@ priv fn duck_is_string(t: DuckType) -> bool {
 }
 
 priv fn read_duck_type(mut d: DuckDeser) -> DuckType fails { Bad } {
+    dd_deeper(mut d)?
     dd_expect(mut d, 100)?
     let id: u8 = dd_uleb(mut d)?.to_u8()
     let t = DuckType { id: id }
@@ -419,6 +468,7 @@ priv fn read_duck_type(mut d: DuckDeser) -> DuckType fails { Bad } {
         }
     }
     dd_end(mut d)?
+    d.depth -= 1
     t
 }
 
@@ -512,6 +562,7 @@ priv fn read_duck_type_info(mut d: DuckDeser, mut t: DuckType) fails { Bad } {
 
 /// Deserializes and discards a DuckDB `Value` object (`src/common/types/value.cpp`).
 priv fn skip_duck_value(mut d: DuckDeser) fails { Bad } {
+    dd_deeper(mut d)?
     dd_expect(mut d, 100)?
     let typ: DuckType = read_duck_type(mut d)?
     dd_expect(mut d, 101)?
@@ -565,6 +616,7 @@ priv fn skip_duck_value(mut d: DuckDeser) fails { Bad } {
         }
     }
     dd_end(mut d)?
+    d.depth -= 1
 }
 
 // ---- Statistics, DataPointer, PersistentColumnData, RowGroupPointer ----
@@ -663,6 +715,7 @@ priv fn le_u32_bytes(v: u32) -> Vec<u8> {
 }
 
 priv fn read_duck_base_stats(mut d: DuckDeser, typ: DuckType) -> DuckBaseStats fails { Bad } {
+    dd_deeper(mut d)?
     dd_expect(mut d, 100)?
     let has_null: bool = dd_bool(mut d)?
     dd_expect(mut d, 101)?
@@ -763,6 +816,7 @@ priv fn read_duck_base_stats(mut d: DuckDeser, typ: DuckType) -> DuckBaseStats f
     }
     dd_end(mut d)?
     dd_end(mut d)?
+    d.depth -= 1
     st
 }
 
@@ -1217,7 +1271,7 @@ priv fn read_create_info(mut d: DuckDeser) -> Option<DuckTableMeta> fails { Bad 
 priv fn read_checkpoint_tables(f: DuckFile) -> Vec<DuckTableMeta> fails { Bad } {
     if f.meta_block == DUCK_INVALID_PTR { return [] }
     let stream: Vec<u8> = duck_meta_chain(f, DuckMetaPtr { block_pointer: f.meta_block, offset: 0 })?
-    let d = DuckDeser { data: move stream }
+    let d: DuckDeser = duck_deser(f, move stream)
     let tables: Vec<DuckTableMeta> = []
     if !dd_opt(mut d, 100)? { return tables }
     let n_entries: u64 = dd_uleb(mut d)?

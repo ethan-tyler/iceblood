@@ -115,7 +115,9 @@ Of the errors, 874 are columns that are neither grouped nor aggregated, which Du
 | `accents_text`, `accents_run` | Statements with multi-byte characters at each token |
 | `catalog` | Answers of a REST catalog |
 | `changes` | Metadata and delete files of tables that are changed, maintained and dropped |
-| `ducklake`, `ducklake_rows`, `postgres` | DuckLake catalogs in SQLite files with their log and in PostgreSQL, and what a PostgreSQL server sends |
+| `ducklake`, `duckdb`, `ducklake_rows`, `mysql_rows` | DuckLake catalogs in SQLite and DuckDB files with their logs, in PostgreSQL and in MySQL |
+| `encrypted` | Footers, page headers and pages of encrypted Parquet files, before their encryption |
+| `postgres`, `mysql` | What a PostgreSQL or MySQL server sends |
 | `geo`, `collation` | GeoParquet metadata; language tags and the sort keys of texts |
 | `csv`, `json`, `arrow`, `http` | Text files, Arrow IPC streams, HTTP request heads |
 | `mcp`, `edits`, `tokens`, `notebook` | MCP messages, edits of notebooks, access tokens, notebook files |

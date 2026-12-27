@@ -5,7 +5,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 TARGETS = ['parquet', 'table_parquet', 'table_orc', 'table_avro', 'position_deletes', 'equality_deletes', 'vector', 'list_of_manifests', 'one_manifest', 'table_metadata',
            'sql_text', 'sql_run', 'accents_text', 'accents_run', 'csv', 'json', 'arrow', 'http', 'answers', 'catalog', 'changes', 'copies', 'commits', 'adbc',
-           'ducklake', 'ducklake_rows', 'postgres', 'geo', 'collation']
+           'ducklake', 'ducklake_rows', 'duckdb', 'postgres', 'mysql', 'mysql_rows', 'encrypted', 'geo', 'collation']
 # These are in packages of their own, without the engine.
 CODECS = ['snappy', 'lz4', 'zstd']
 PROTOCOL = ['mcp', 'edits', 'notebook', 'tokens']

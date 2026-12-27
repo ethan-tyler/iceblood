@@ -25,7 +25,11 @@ priv extern service Calls {
     fn adbc(b: [u8]) -> i32 = "fuzz_adbc";
     fn ducklake(b: [u8]) -> i32 = "fuzz_ducklake";
     fn ducklake_rows(b: [u8]) -> i32 = "fuzz_ducklake_rows";
+    fn duckdb(b: [u8]) -> i32 = "fuzz_duckdb";
     fn postgres(b: [u8]) -> i32 = "fuzz_postgres";
+    fn encrypted(b: [u8]) -> i32 = "fuzz_encrypted";
+    fn mysql(b: [u8]) -> i32 = "fuzz_mysql";
+    fn mysql_rows(b: [u8]) -> i32 = "fuzz_mysql_rows";
     fn geo(b: [u8]) -> i32 = "fuzz_geo";
     fn collation(b: [u8]) -> i32 = "fuzz_collation";
     fn trap() -> std.ffi.CStr = "blood_last_trap_msg";
@@ -56,7 +60,11 @@ pub fn one_input(b: [u8]) -> i32 {
             "adbc" => Calls.adbc(b),
             "ducklake" => Calls.ducklake(b),
             "ducklake_rows" => Calls.ducklake_rows(b),
+            "duckdb" => Calls.duckdb(b),
             "postgres" => Calls.postgres(b),
+            "encrypted" => Calls.encrypted(b),
+            "mysql" => Calls.mysql(b),
+            "mysql_rows" => Calls.mysql_rows(b),
             "geo" => Calls.geo(b),
             "collation" => Calls.collation(b),
             "http" => Calls.http(b),

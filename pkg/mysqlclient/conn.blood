@@ -4,6 +4,11 @@ namespace mysqlclient
 priv const COM_QUIT: u8 = 0x01
 priv const COM_QUERY: u8 = 0x03
 
+/// The most columns that a result of MySQL or MariaDB has.
+priv const MOST_COLUMNS: u64 = 4096
+/// What a value takes beside its bytes: a NULL is one byte in a row's packet.
+priv const CELL_SIZE: u64 = 16
+
 /// An open MySQL connection. One caller at a time.
 pub struct Conn {
     priv line: Line,
@@ -100,6 +105,7 @@ priv fn Conn.read_results(mut c: Conn, mut seq: u8, until: u64, stopped: || -> b
         if pkt[0] == 0x00 {
             let ok: OkPacket = parse_ok(pkt) ?? fail unread()
             c.in_trans = (ok.status_flags & SERVER_IN_TRANS) != 0
+            total_size += CELL_SIZE * 4
             out.push(Answer { affected: .Some(ok.affected) })
             if (ok.status_flags & SERVER_MORE_RESULTS_EXISTS) == 0 { break }
             continue
@@ -110,7 +116,7 @@ priv fn Conn.read_results(mut c: Conn, mut seq: u8, until: u64, stopped: || -> b
         }
         let at: u64 = 0
         let ncols: u64 = read_lenenc_int(pkt, mut at) ?? fail unread()
-        if ncols == 0 || at != pkt.len() { fail unread() }
+        if ncols == 0 || ncols > MOST_COLUMNS || at != pkt.len() { fail unread() }
         let columns: Vec<str> = Vec.with_capacity(ncols)
         let binary: Vec<bool> = Vec.with_capacity(ncols)
         let types: Vec<u8> = Vec.with_capacity(ncols)
@@ -131,7 +137,7 @@ priv fn Conn.read_results(mut c: Conn, mut seq: u8, until: u64, stopped: || -> b
         let status_flags: u16 = 0
         loop {
             let row_pkt: Vec<u8> = c.line.read_packet(mut seq, MOST_MESSAGE, until, stopped) catch { b => fail lost(b) }
-            total_size += row_pkt.len()
+            total_size += row_pkt.len() + ncols * CELL_SIZE
             if total_size > MOST_MESSAGE { fail .Lost { code: "", what: "the answer is larger than 1 GB" } }
             if row_pkt.len() == 0 { fail unread() }
             if row_pkt[0] == 0xff {

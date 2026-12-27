@@ -78,6 +78,9 @@ class Round:
         elif self.duckdb:
             self.target = f"ducklake:duckdb:{self.dir}/c.ducklake"
             extra = ""
+            # A file keeps the size of its blocks, on which the size of the parts of its metadata depends.
+            self.run(f"ATTACH '{self.dir}/c.ducklake' AS raw (BLOCK_SIZE {self.r.choice([16384, 32768, 262144])})")
+            self.run("DETACH raw")
         else:
             self.target = f"ducklake:sqlite:{self.dir}/c.sqlite"
             extra = ""

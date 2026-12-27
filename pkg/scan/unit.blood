@@ -1467,7 +1467,7 @@ priv fn open_column(u: Unit, c: u64, file: u64, bytes: parquet.Source, at: objst
     }
     if dict.1 == 0 && col.dict.len > 0 {
         // The footer gives counts, not places, so the pages have the last word.
-        for i in 0..refs.len() { if refs[i].fetched && parquet.page_uses_dictionary_in(bytes.bytes, refs[i].at, refs[i].len, spec.crypto, i.to_u16())? { fail .DictionaryNotFetched } }
+        for i in 0..refs.len() { if refs[i].fetched && parquet.page_uses_dictionary_in(bytes.bytes, refs[i].at, refs[i].len, spec.crypto, i)? { fail .DictionaryNotFetched } }
     }
     spec.home = col.dict.off
     parquet.cursor_open_pages(bytes.bytes, spec, dict, move refs)?

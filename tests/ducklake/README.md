@@ -38,4 +38,7 @@ Each snapshot has 10 rows in succession, so an answer that mixes two of them sho
 `crashes.py ICEBLOOD` lets several processes write to a catalog at once, SQLite's own among them, and kills a write at each of its system calls
 (with `strace`). Every change that was reported as done must be there, and SQLite, DuckDB and iceblood must find the state before or after it.
 
+`codecs.py ICEBLOOD` compares rows that are inlined in catalogs in DuckDB files, with each of DuckDB's codecs, in blocks of 16 and 256 KiB
+and with texts longer than a block.
+
 `hostile.py ICEBLOOD` attaches PostgreSQL servers that break the protocol. Each has to end in an error, without the password in it.

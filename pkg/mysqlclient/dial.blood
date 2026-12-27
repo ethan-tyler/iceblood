@@ -161,6 +161,7 @@ priv fn handshake_and_auth(mut conn: Conn, c: Config, trust: Option<Trust>, unti
     for _ in 0..23 { resp.push(0) }
     push_nul_str(mut resp, c.user)
     if (caps & CAP_SECURE_CONNECTION) != 0 {
+        if auth_bytes.len() > 255 { fail .Login { code: "", message: "the password is longer than 255 bytes" } }
         resp.push(auth_bytes.len().to_u8())
         resp.push_bytes(auth_bytes)
     } else {

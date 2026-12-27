@@ -40,7 +40,7 @@ pub struct World {
     priv keeper: Vec<Keeper> = [],
     /// All answers in their order, for a target that is a client of iceblood's own server, or nothing.
     priv script: Vec<Script> = [],
-    /// A PostgreSQL server in the catalog's and the store's place, or nothing.
+    /// A PostgreSQL or MySQL server in the catalog's and the store's place, or nothing.
     priv backend: Vec<Backend> = [],
 }
 
@@ -227,6 +227,7 @@ priv fn index(fd: std.os.Fd) -> u64 { (fd.borrow().raw_fd() - FIRST_FD).to_u64()
 priv fn dial(w: std.sync.Shared<std.sync.Mutex<World>>) -> std.os.Fd {
     let n: u64 = std.sync.Shared.with_mutex<World, u64>(w, |mut x: World| -> u64 {
         x.peers.push(Peer {})
+        x.greet(x.peers.len() - 1)
         x.peers.len() - 1
     })
     std.os.from_raw(FIRST_FD + n.to_i32())

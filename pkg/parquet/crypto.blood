@@ -33,8 +33,8 @@ impl std.Show for FileCrypto {
 @derive(Eq)
 pub struct ChunkCrypto {
     pub file: FileCrypto,
-    pub row_group: u16,
-    pub column: u16,
+    pub row_group: u64,
+    pub column: u64,
 }
 
 impl std.Show for ChunkCrypto {
@@ -56,24 +56,26 @@ priv fn check_key_len(key: [u8]) fails { Error } {
     }
 }
 
+/// An ordinal in two bytes. The format has none above 65535: a module past that can only be one whose AAD is empty.
+priv fn push_ordinal(mut out: Vec<u8>, n: u64) {
+    let v: u64 = std.num.min(n, 0xffff)
+    out.push((v & 0xff).to_u8())
+    out.push((v >> 8).to_u8())
+}
+
 /// Builds the Additional Authenticated Data for a Parquet encryption module.
 /// When `file_aad` is empty (DuckDB's default when neither `aad_prefix` nor `aad_file_unique` is set),
 /// DuckDB authenticates with empty AAD `""`. Otherwise uses standard PME layout:
 /// `file_aad || [mod_type] [|| le16(rg) || le16(col) [|| le16(page)]]`.
-priv fn module_aad(file_aad: [u8], mod_type: u8, rg: u16, col: u16, page: Option<u16>) -> Vec<u8> {
+priv fn module_aad(file_aad: [u8], mod_type: u8, rg: u64, col: u64, page: Option<u64>) -> Vec<u8> {
     if file_aad.len() == 0 { return [] }
     let out: Vec<u8> = Vec.with_capacity(file_aad.len() + 7)
     out.push_bytes(file_aad)
     out.push(mod_type)
     if mod_type != MOD_FOOTER {
-        out.push((rg & 0xff).to_u8())
-        out.push((rg >> 8).to_u8())
-        out.push((col & 0xff).to_u8())
-        out.push((col >> 8).to_u8())
-        if page is .Some(p) {
-            out.push((p & 0xff).to_u8())
-            out.push((p >> 8).to_u8())
-        }
+        push_ordinal(mut out, rg)
+        push_ordinal(mut out, col)
+        if page is .Some(p) { push_ordinal(mut out, p) }
     }
     out
 }
@@ -216,7 +218,7 @@ priv fn decrypt_page_header_at(
     offset: u64,
     cc: ChunkCrypto,
     kind: u8,
-    page_ord: u16,
+    page_ord: u64,
 ) -> (PageHeader, u64, u64) fails { Error } {
     let hdr_bytes: Vec<u8> = []
     let body_off: u64 = if kind == 0 {
@@ -253,11 +255,11 @@ priv fn decrypt_page_body(
     comp_size: u64,
     cc: ChunkCrypto,
     is_dict: bool,
-    page_ord: u16,
+    page_ord: u64,
     mut out: Vec<u8>,
 ) fails { Error } {
     let mod_type: u8 = if is_dict { MOD_DICT_PAGE } else { MOD_DATA_PAGE }
-    let ord: Option<u16> = if is_dict { .None } else { .Some(page_ord) }
+    let ord: Option<u64> = if is_dict { .None } else { .Some(page_ord) }
     let aad: Vec<u8> = module_aad(cc.file.file_aad, mod_type, cc.row_group, cc.column, ord)
     let _ = decrypt_module_at(data, body_off, cc.file.key, aad, mut out)?
     if out.len() != comp_size { fail .InvalidPage }
@@ -266,7 +268,7 @@ priv fn decrypt_page_body(
 /// Parses an `OffsetIndex` for column `col` of row group `rg`, decrypting first when `meta.crypto` is set.
 pub fn parse_offset_index_in(data: [u8], rows: u64, file_len: u64, meta: FileMetaData, rg: u64, col: u64) -> Vec<PageLocation> fails { Error } {
     let .Some(fc) = meta.crypto else { return parse_offset_index(data, rows, file_len)? }
-    let aad: Vec<u8> = module_aad(fc.file_aad, MOD_OFFSET_INDEX, rg.to_u16(), col.to_u16(), .None)
+    let aad: Vec<u8> = module_aad(fc.file_aad, MOD_OFFSET_INDEX, rg, col, .None)
     let plain: Vec<u8> = []
     let _ = decrypt_module_at(data, 0, fc.key, aad, mut plain)?
     parse_offset_index(plain, rows, file_len)?
@@ -275,7 +277,7 @@ pub fn parse_offset_index_in(data: [u8], rows: u64, file_len: u64, meta: FileMet
 /// Parses a `ColumnIndex` for column `col` of row group `rg`, decrypting first when `meta.crypto` is set.
 pub fn parse_column_index_in(data: [u8], pages: u64, meta: FileMetaData, rg: u64, col: u64) -> ColumnIndex fails { Error } {
     let .Some(fc) = meta.crypto else { return parse_column_index(data, pages)? }
-    let aad: Vec<u8> = module_aad(fc.file_aad, MOD_COLUMN_INDEX, rg.to_u16(), col.to_u16(), .None)
+    let aad: Vec<u8> = module_aad(fc.file_aad, MOD_COLUMN_INDEX, rg, col, .None)
     let plain: Vec<u8> = []
     let _ = decrypt_module_at(data, 0, fc.key, aad, mut plain)?
     parse_column_index(plain, pages)?

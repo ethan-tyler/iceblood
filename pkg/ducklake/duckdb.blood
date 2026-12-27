@@ -38,25 +38,29 @@ priv fn read_checkpoint_table_rows(f: DuckFile, m: DuckTableMeta, phys_types: Ve
         return ([], [])
     }
     let stream: Vec<u8> = duck_meta_chain(f, m.table_pointer)?
-    let d = DuckDeser { data: move stream }
+    let d: DuckDeser = duck_deser(f, move stream)
     skip_table_statistics(mut d, m.columns)?
+    duck_take(f, d.taken)?
     let rg_count: u64 = dd_u64(mut d)?
-    let rows: Vec<Vec<Cell>> = Vec.with_capacity(m.total_rows)
-    let alive: Vec<bool> = Vec.with_capacity(m.total_rows)
+    let rows: Vec<Vec<Cell>> = []
+    let alive: Vec<bool> = []
     for _ in 0..rg_count {
         let rg: DuckRowGroupPtr = read_duck_row_group_ptr(mut d)?
         let gcount: u64 = rg.tuple_count
         if gcount == 0 { continue }
+        duck_take(f, std.u64.saturating_mul(gcount, phys_types.len() + 1))?
         // Decode row-group delete vector if any delete_pointers are present (RowVersionManager::Deserialize).
         let del_mask: Vec<bool> = [false for _ in 0..gcount]
         if rg.delete_pointers.len() > 0 && rg.delete_pointers[0].block_pointer != DUCK_INVALID_PTR {
             let dstream: Vec<u8> = duck_meta_chain(f, rg.delete_pointers[0])?
-            let dd = DuckDeser { data: move dstream }
-            let vec_size: u64 = if f.vector_size > 0 { f.vector_size } else { 2048 }
+            let dd: DuckDeser = duck_deser(f, move dstream)
+            let vec_size: u64 = f.vector_size
             let chunk_count: u64 = dd_u64(mut dd)?
             for _ in 0..chunk_count {
                 let vec_idx: u64 = dd_u64(mut dd)?
                 let ctype: u8 = dd_u8(mut dd)?
+                if vec_idx > (gcount - 1) / vec_size { fail corrupt("DuckDB delete vector $vec_idx is past the rows") }
+                duck_take(f, vec_size)?
                 let base_row: u64 = vec_idx * vec_size
                 let end_row: u64 = std.num.min(gcount, base_row + vec_size)
                 if ctype == 0 {
@@ -102,7 +106,7 @@ priv fn read_checkpoint_table_rows(f: DuckFile, m: DuckTableMeta, phys_types: Ve
                 continue
             }
             let cstream: Vec<u8> = duck_meta_chain(f, rg.data_pointers[ci])?
-            let cd = DuckDeser { data: move cstream }
+            let cd: DuckDeser = duck_deser(f, move cstream)
             let pcol: DuckPersistCol = read_duck_persist_col(mut cd, phys_types[ci])?
             col_cells.push(decode_duck_column(f, pcol, gcount)?)
         }
