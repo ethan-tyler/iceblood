@@ -64,6 +64,7 @@ class FeedbackTests(unittest.TestCase):
             session.return_value.signals.return_value = frozenset({'step:one'})
             counts, _, _, events, f = check.campaign(('bin', None, 1, 1, 2, ['fake']), 'guided')
         self.assertEqual(events, [])
+        self.assertEqual(f.passed, [1])
         self.assertEqual(counts['no SQL'], 1)
         self.assertEqual(counts['compared'], 1)
         self.assertEqual(counts['fake'], 1)

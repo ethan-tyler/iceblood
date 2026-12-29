@@ -9,7 +9,7 @@ class Feedback:
         self.trials, self.hits = Counter(), Counter()
         self.seen, self.different = defaultdict(set), defaultdict(set)
         self.observed, self.contrasts = Counter(), Counter()
-        self.schedule = []
+        self.schedule, self.passed = [], []
 
     def choose(self, key, weights, only, guided, replay=None):
         # Drawing the usual choice even on replay keeps the generator's RNG in sync.

@@ -88,6 +88,9 @@ contrast. These are sets of profile features. They omit order beyond adjacent pa
 Worker scheduling can change them. They measure neither code coverage nor correctness.
 
 `ORACLE_REPORT` records the schedule per database, outcome counts, findings, feature counts and CPU seconds.
+`passed` lists the zero-based attempts that completed a comparison in each database. For a guided finding,
+replay the saved schedule against the unchanged engine and check that the same attempt is in `passed`.
+Feedback from a mutation can change which queries run later.
 `REPLAY` uses its sequence of oracle names, including skipped attempts, with the recorded campaign and `ONLY`
 selection. Supply the same seed, code, binaries and database indices. A finding also leaves a single-database
 `replay.json` beside `setup.sql` and `findings.txt` for profiled runs. Use `AT` to select that database. Replay fixes the generator

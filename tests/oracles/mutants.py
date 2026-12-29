@@ -72,7 +72,7 @@ def ask(build, seed, campaign, cpu_seconds):
             found, counts, cpu = result['findings'], result['counts'], result['cpu_seconds']
             kinds = Counter(f['kind'] for f in found)
             mode = env.get('CAMPAIGN')
-            if result.get('seed', seed) != seed or result.get('mode', mode) != mode: raise ValueError('wrong seed or campaign')
+            if result['seed'] != seed or result['mode'] != mode: raise ValueError('wrong seed or campaign')
             if p.returncode != int(bool(found)): raise ValueError('exit status disagrees with findings')
             if not math.isfinite(cpu) or cpu < 0: raise ValueError('invalid CPU time')
             if set(kinds) - {'WRONG', 'BROKEN'} or any(kinds[k] != counts.get(k, 0) for k in ('WRONG', 'BROKEN')):

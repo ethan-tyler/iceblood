@@ -8,6 +8,7 @@ import concurrent.futures
 import copy
 import json
 import math
+import multiprocessing
 import os
 from pathlib import Path
 import random
@@ -561,6 +562,7 @@ def campaign(args, mode=None, budget=None, replay=None):
                 if mode and feedback.record(name, profiles):
                     count['different profiles'] += 1
                     if name == 'plans': count['plans differed'] += 1
+                feedback.passed.append(n)
                 count['compared'] += 1
                 count[name] += 1
                 count['with rows'] += any(asked)
@@ -608,7 +610,11 @@ def main():
     if only and set(only) - ORACLES.keys(): sys.exit('unknown oracle in ONLY')
     total, refused, findings, start = collections.Counter(), collections.Counter(), [], time.time()
     observed, contrasts, saved = collections.Counter(), collections.Counter(), {}
-    with concurrent.futures.ProcessPoolExecutor(int(os.environ.get('JOBS', 3))) as pool:
+    passed = {}
+    # os.times() counts reaped children. A forkserver would be the workers' parent.
+    context = multiprocessing.get_context()
+    if context.get_start_method() == 'forkserver': context = multiprocessing.get_context('spawn')
+    with concurrent.futures.ProcessPoolExecutor(int(os.environ.get('JOBS', 3)), mp_context=context) as pool:
         jobs = [pool.submit(campaign, (binary, tiny, seed, i, int(os.environ.get('QUERIES', 150)), only),
                             mode, budget, schedules.get(str(i))) for i in indices]
         for i, job in zip(indices, jobs):
@@ -618,10 +624,10 @@ def main():
             findings.extend(events)
             observed.update(feedback.observed)
             contrasts.update(feedback.contrasts)
-            saved[i] = feedback.schedule
+            saved[i], passed[i] = feedback.schedule, feedback.passed
             for _, text in found: print(text + '\n', flush=True)
     if 'ORACLE_REPORT' in os.environ:
-        report = dict(seed=seed, mode=mode, only=only, schedules=saved, counts=total, findings=findings,
+        report = dict(seed=seed, mode=mode, only=only, schedules=saved, passed=passed, counts=total, findings=findings,
                       observed=observed, contrasts=contrasts, cpu_seconds=cpu_used())
         Path(os.environ['ORACLE_REPORT']).write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
     if 'REFUSED' in os.environ:
