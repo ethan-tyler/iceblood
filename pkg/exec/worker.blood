@@ -305,6 +305,15 @@ pub struct Worker {
 priv const LOCAL_GROUPS: u64 = 65_536
 /// The same where strings are among the keys, which take the cache too.
 priv const LOCAL_TEXTS: u64 = 16_384
+/// Minimum per-worker pre-freeze text-key limit on the first part when scaled down across many workers.
+priv const MIN_LOCAL_TEXTS: u64 = 1_024
+
+/// Per-worker pre-freeze group limit for a worker's first part with text keys: bounds aggregate L2/L3 hash-table
+/// footprint across many cores and multiple text key dictionaries, ramping back to [[LOCAL_TEXTS]] on later parts.
+priv fn first_part_text_limit(workers: u64, key_dicts: u64) -> u64 {
+    let tables: u64 = std.num.max(workers * std.num.max(key_dicts, 1), 1)
+    std.num.clamp(LOCAL_TEXTS * 4 / tables, MIN_LOCAL_TEXTS, LOCAL_TEXTS)
+}
 /// A table twice as large takes the place of one whose groups were looked up so many times each. The second is for texts among the keys.
 priv const REPEATED: u64 = 4
 priv const REPEATED_TEXTS: u64 = 32
@@ -347,7 +356,17 @@ pub fn Worker.new(cx: Context, branch: u64, move from: Spare = Spare {}) -> Work
     w.storing = storing(p)
     for (_, d) in p.held { w.own[d].hold_pages() }
     for d in carried_texts(p) { w.own[d].known_part = CARRIED_KNOWN_PART }
-    if w.storing.contains(.Keys) { w.limit = LOCAL_TEXTS }
+    let key_dicts: u64 = 0
+    for st in w.storing { if st == .Keys { key_dicts += 1 } }
+    // Scale part 0's text-key freeze limit down on many-core scans so workers' unfrozen tables fit in shared cache,
+    // except on huge scans where every worker will fill multiple full parts anyway.
+    if key_dicts > 0 {
+        w.limit = if p.given == 0 || p.given / std.num.max(cx.workers * key_dicts, 1) < LOCAL_GROUPS * 8 {
+            first_part_text_limit(cx.workers, key_dicts)
+        } else {
+            LOCAL_TEXTS
+        }
+    }
     for _ in p.trees { w.kids.push([]) }
     for t in p.looks { w.sights.push(Sight.new(t.len())) }
     for _ in p.calls { w.caches.push(Cache { state: [], vals: [] }) }
@@ -2541,11 +2560,12 @@ pub fn Worker.set_aside(mut w: Worker, cx: Context) {
             w.make_frozen_room(cx)
             return
         }
-    } else if n < std.num.max(w.limit, LOCAL_GROUPS) * FROZEN_GROUPS { return }
+    } else if n < (if w.parts.len() == 0 && w.limit < LOCAL_TEXTS { LOCAL_GROUPS } else { std.num.max(w.limit, LOCAL_GROUPS) * FROZEN_GROUPS }) { return }
     // Rising keys cost no look, and the merge can pass by tables that share none.
     let few: bool = !w.groups.rising && w.groups.frozen == 0 && (w.fed - n) * 20 < w.fed
-    // The next rows may bring few strings again, and get the room for that anew.
-    if w.limit == LOCAL_GROUPS && w.stores_texts(n) { w.limit = LOCAL_TEXTS }
+    // Once a worker fills its first part, it is in a large scan and ramps back up to full [[LOCAL_TEXTS]].
+    if w.limit < LOCAL_TEXTS { w.limit = LOCAL_TEXTS }
+    else if w.limit == LOCAL_GROUPS && w.stores_texts(n) { w.limit = LOCAL_TEXTS }
     let was: u64 = w.loose
     if w.own.len() == 0 { w.sketch_keys() }
     w.passed += w.fed
@@ -2574,10 +2594,13 @@ priv fn Worker.stores_texts(w: Worker, n: u64) -> bool {
 /// Gives a table that was just frozen the room that it may need until it is set aside. Growing by doubling copies its columns, and each copy
 /// goes to memory that was not in use yet. Pages of the room that no group takes are never touched.
 priv fn Worker.make_frozen_room(mut w: Worker, cx: Context) {
-    let n: u64 = std.num.max(w.limit, LOCAL_GROUPS) * FROZEN_GROUPS + BATCH
+    let full: u64 = std.num.max(w.limit, LOCAL_GROUPS) * FROZEN_GROUPS + BATCH
+    // On a scaled-down first text part the remaining scan size is unknown; capping the first reservation avoids
+    // simultaneous multi-MB mmap_lock contention and over-reservation across many cores.
+    let n: u64 = if w.parts.len() == 0 && w.limit < LOCAL_TEXTS { std.num.min(full, std.num.max(w.groups.n * 4, 16_384)) } else { full }
     // A state has up to seven columns, few have more than two.
     let columns: u64 = w.groups.nk + w.states.len() * 2 + 1
-    if n * columns * 8 > cx.disk.memory / cx.workers / ROOM_SHARE { return }
+    if full * columns * 8 > cx.disk.memory / cx.workers / ROOM_SHARE { return }
     for k in 0..w.groups.nk { reserve_to(mut w.groups.keys[k], n) }
     reserve_to(mut w.rows, n)
     for s in mut w.states { if !s.spec.distinct { s.reserve(n) } }
@@ -2658,13 +2681,20 @@ priv const FEW_FIT: u64 = 4096
 /// Ends the table of groups that `w` fills. The `last` one leaves no room for another, which would take as much again while all are merged
 /// or written.
 pub fn Worker.finish_part(mut w: Worker, cx: Context, last: bool = false) {
+    w.finish_part_with(cx.progs[w.branch], cx, last)
+}
+
+pub fn Worker.finish_part_with(mut w: Worker, p: Prog, cx: Context, last: bool = false) {
     let n: u64 = w.groups.n
     w.fed = 0
     w.half = 0
     if n == 0 { return }
     w.whole = false
-    // [[losing_dicts]] needs all tables: also the last one, and those that end where rising keys start over.
-    if w.own.len() > 0 { w.sketch_keys() }
+    // [[losing_dicts]] needs all tables (including the last) when any aggregate state owns winner strings;
+    // [[Worker.better_limit]] only reads the sketch when starting another part (`!last`).
+    if w.own.len() > 0 && (!last || p.states.any(|s: StateSpec| -> bool { s.names is .Own(_) && !s.distinct && s.kind is .MinText | .MaxText | .LeastBy | .MostBy | .Any })) {
+        w.sketch_keys()
+    }
     let blind: bool = w.repeats_keys()
     // One that begins with frozen texts isn't frozen itself, see [[Worker.set_aside]], but may have a text twice just as well. That happens
     // where keys that were numbered as they came no longer are, because a filter dropped the row that a text was new in.
@@ -2678,10 +2708,10 @@ pub fn Worker.finish_part(mut w: Worker, cx: Context, last: bool = false) {
     part.rows = std.mem.replace<Vec<i64>>(mut w.rows, [])
     part.states = std.mem.replace<Vec<State>>(mut w.states, [])
     for k in 0..part.states.len() { part.states[k].end() }
-    part.unfold(cx.progs[w.branch], cx)
+    part.unfold(p, cx)
     // The last table's keys are looked at by all cores, see [[stock_last]].
     if !last { part.ends = [.Some(part.key_bounds(k)) for k in 0..part.keys.len()] }
-    if !last { part.take_stock(cx.progs[w.branch], cx.workers) }
+    if !last { part.take_stock(p, cx.workers) }
     // The next table is as big but for the rows of its last batch, which mustn't make it grow for them.
     let room: u64 = if last { 0 } else { n + BATCH }
     for k in 0..part.states.len() { w.states.push(if last { State.new(part.states[k].spec) } else { part.states[k].like(room, mut rooms) }) }
@@ -2698,7 +2728,6 @@ pub fn Worker.finish_part(mut w: Worker, cx: Context, last: bool = false) {
     for s in part.states { w.parted += s.size() }
     w.numbers = []
     w.paired_groups += n
-    let p: view Prog = cx.progs[w.branch]
     for k in 0..p.states.len() { if p.shares(k) { w.paired += part.states[k].seen[0].n } }
     w.parts.push(move part)
 }
