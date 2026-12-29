@@ -22,7 +22,7 @@ def finding(kind='WRONG', oracle='plans', timeout=False):
 class Mutants(unittest.TestCase):
     def setUp(self):
         self.builds, self.runs, self.events = [], [], {}
-        self.enterContext(patch.dict(os.environ, {'ROUNDS': '2'}, clear=True))
+        self.enterContext(patch.dict(os.environ, {'ROUNDS': '2', 'BLOOD_DB': '/different/checkout'}, clear=True))
         self.enterContext(patch.object(subprocess, 'run', side_effect=self.fake))
         self.enterContext(patch.object(mutants, 'MUTANTS', {m: (m, 'rewrite', 'original', m) for m in ('a', 'b', 'bad')}))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
@@ -38,6 +38,8 @@ class Mutants(unittest.TestCase):
                 self.assertEqual((self.tree / 'rewrite').read_text(), 'original')
             return done()
         if args[0] == 'blood':
+            self.assertEqual(Path(options['env']['BLOOD_DB']), self.tree.parent / 'store')
+            self.assertEqual('--dev' in args, '--dev' in sys.argv)
             self.builds.append((self.tree / 'rewrite').read_text())
             return done(int(self.builds[-1] == 'bad'))
         self.assertEqual(Path(args[1]).name, 'check.py')
@@ -67,7 +69,7 @@ class Mutants(unittest.TestCase):
         self.events['a', 'guided', 9001] = [finding()]
         self.events['b', 'random', 9002] = [finding()]
         self.events['b', 'guided', 9002] = [finding('BROKEN', timeout=True)]
-        report = self.exercise('--paired', '--cpu-seconds', '3.5')
+        report = self.exercise('--paired', '--dev', '--cpu-seconds', '3.5')
         self.assertEqual(self.builds, ['original', 'a', 'b', 'bad'])
         self.assertEqual(Counter(self.runs), Counter(((m, c, s), '3.5') for m in ('original', 'a', 'b')
                                                      for c in ('random', 'guided') for s in (9001, 9002)))

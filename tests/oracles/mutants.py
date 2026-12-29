@@ -126,14 +126,22 @@ def measure(build, campaigns, cpu_seconds, control=False):
     return results
 
 
-def try_out(name, tree, build, campaigns, cpu_seconds):
+def compile_engine(tree, build, dev):
+    # A preexisting BLOOD_DB may bind blood to the source of a different checkout.
+    # Share the store only across builds in this throwaway worktree.
+    env = {**os.environ, 'BLOOD_DB': str(Path(tree).parent / 'store')}
+    flags = ['--dev'] if dev else []
+    return run('blood', 'build', 'iceblood.main', '-o', build, *flags, cwd=tree, env=env)
+
+
+def try_out(name, tree, build, campaigns, cpu_seconds, dev):
     _, path, old, new = MUTANTS[name]
     file = f'{tree}/{path}'
     with open(file) as f: text = f.read()
     if text.count(old) != 1: raise SystemExit(f'{path} has its text {text.count(old)} times')
     with open(file, 'w') as f: f.write(text.replace(old, new))
     try:
-        made = run('blood', 'build', 'iceblood.main', '-o', build, cwd=tree)
+        made = compile_engine(tree, build, dev)
         if made.returncode: return {'build_error': (made.stdout + made.stderr)[-600:]}
         return measure(build, campaigns, cpu_seconds)
     finally:
@@ -175,6 +183,7 @@ def totals(results, campaigns):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='check the source patterns without building or editing')
+    parser.add_argument('--dev', action='store_true', help='build both the unchanged engine and mutations with blood build --dev')
     parser.add_argument('--paired', action='store_true', help='run random and guided on the same seeds and builds')
     parser.add_argument('--cpu-seconds', type=float, default=os.environ.get('CPU_SECONDS'),
                         help='CPU budget per database in each round, checked between cases (default CPU_SECONDS)')
@@ -198,12 +207,12 @@ def main():
     subprocess.run(['git', 'worktree', 'add', '-q', '--detach', tree, 'HEAD'], cwd=SOURCE, check=True)
     try:
         preflight(tree, names)
-        made = run('blood', 'build', 'iceblood.main', '-o', f'{place}/iceblood', cwd=tree)
+        made = compile_engine(tree, f'{place}/iceblood', args.dev)
         if made.returncode: raise SystemExit(made.stdout + made.stderr)
         controls = measure(f'{place}/iceblood', campaigns, args.cpu_seconds, control=True)
         print('the unchanged engine passes: ' + ', '.join(f"{c} {r['cpu_seconds']:.2f} CPU s" for c, r in controls.items()), flush=True)
         for name in names:
-            result = results[name] = try_out(name, tree, f'{place}/iceblood', campaigns, args.cpu_seconds)
+            result = results[name] = try_out(name, tree, f'{place}/iceblood', campaigns, args.cpu_seconds, args.dev)
             more = 'build failed: ' + result['build_error'] if 'build_error' in result else ', '.join(f'{c} {describe(r)}' for c, r in result.items())
             print(f'{name}: {MUTANTS[name][0]}. {more}', flush=True)
     finally:

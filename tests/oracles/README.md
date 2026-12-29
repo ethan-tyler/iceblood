@@ -105,6 +105,10 @@ A new rewrite with a condition that is easy to forget belongs in its list.
 ROUNDS=2 DATABASES=4 QUERIES=100 python3 tests/oracles/mutants.py --paired --cpu-seconds 10 --report pairs.json not-in-null
 ```
 
+The runner creates a fresh `BLOOD_DB` for its throwaway worktree and shares it across the control and mutation
+builds. This prevents a store bound to a different checkout from silently compiling the wrong source.
+`--dev` selects `blood build --dev` for every build in the run.
+
 `--paired` runs both profiled campaigns on the same builds and seeds, including unchanged controls. Only a
 wrong query answer counts as a detection. Setup failures, timeouts, other engine failures and build failures
 are reported separately. A finding on a control invalidates the run. The exit status is nonzero if either
