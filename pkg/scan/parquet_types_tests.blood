@@ -264,3 +264,32 @@ test "a restricted source reads widened values and shadowing partition constants
         std.sys.Fs.remove_tree(dir)?
     }
 }
+
+test "strict primitive roots distinguish absent fields from ambiguous names, groups and lists" {
+    let t = restricted_table(.Long, [tabular.ParquetType { physical: .Int64 }])
+    let i = parquet.schema_leaf("i", .Optional, .Int64, .None, .None)
+    let upper = parquet.schema_leaf("I", .Optional, .Int64, .None, .None)
+    let other = parquet.schema_leaf("other", .Optional, .Int64, .None, .None)
+    let group = parquet.schema_group("I", .Optional, 1, .None)
+    let repeated = parquet.schema_leaf("i", .Repeated, .Int64, .None, .None)
+    let m = parquet.make_metadata([parquet.schema_group("root", .Required, 1, .None), group.clone(), other.clone()])?
+    check_source_leaf(t, m)?
+    t.strict_roots = true
+    let first = parquet.schema_leaf("I", .Optional, .Int32, .None, .None)
+    let exact = parquet.make_metadata([parquet.schema_group("root", .Required, 2, .None), first, i.clone()])?
+    check_source_leaf(t, exact)?
+    let cases: Vec<(u64, Vec<parquet.SchemaElement>, bool)> = [
+        (1u64, [other.clone()], true), (1, [upper.clone()], true), (2, [i.clone(), upper.clone()], true),
+        (2, [i.clone(), i.clone()], false), (2, [upper.clone(), upper.clone()], false),
+        (1, [group.clone(), other.clone()], false), (1, [repeated.clone()], false),
+    ]
+    for (children, fields, ok) in cases {
+        let schema: Vec<parquet.SchemaElement> = [parquet.schema_group("root", .Required, children, .None)]
+        schema.append_cloned(fields)
+        let meta = parquet.make_metadata(schema)?
+        let e = source_file("data.parquet", 1, .None, [])
+        assert ((try check_source_leaf(t, meta)) is .Ok(_)) == ok
+        assert ((try measure_checked(t, meta, mut e, .None)) is .Ok(_)) == ok
+        if !ok { assert !e.counted && e.bounds.len() == 0 }
+    }
+}

@@ -226,6 +226,8 @@ Options of `ATTACH` other than `TYPE`, `READ_ONLY`, `READ_WRITE`, `DEFAULT_SCHEM
 
 ### Restricting Parquet types
 
+For plain fields matched by name, set `table.strict_roots = true` to require each requested field with a type rule to be a single primitive directly under the file root. A missing field still uses its default. Exact spelling takes precedence, then a unique case-insensitive match. Duplicate matches, groups and repeated fields fail before footer statistics are used. This option is for plain top-level columns without aliases or ID mapping.
+
 Set `table.parquet_types` in `open` after calling `scan.source_table`. Each entry pairs a primitive field ID with the representations the source accepts. Use the same ID for a struct field read alone or through its parent. For a list element, map key or map value use its `tabular.Part.id`. Give each primitive a distinct ID.
 
 ```blood

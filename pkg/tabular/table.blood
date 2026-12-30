@@ -158,6 +158,8 @@ pub struct Table {
     pub collations: Vec<(i32, str)> = [],
     /// Allowed representations per primitive field id, including parts of nested columns. Unlisted ids use the scan's defaults.
     pub parquet_types: Vec<(i32, Vec<ParquetType>)> = [],
+    /// Restricted fields must be unique primitive roots, matched by name.
+    pub strict_roots: bool = false,
     /// What iceblood holds its own writes to: keys and conditions.
     pub rules: Vec<Rule> = [],
     /// Indexes for lookups by value, in the order of their names.
