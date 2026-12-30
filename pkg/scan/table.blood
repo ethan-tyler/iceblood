@@ -416,6 +416,9 @@ priv fn bind(move given: ScanSpec, t: tabular.Table) -> ScanSpec fails { ScanErr
             out.columns[c].limits = limits_told(f.typ, f.declared[0])
             out.columns[c].step = step_told(f.typ, f.declared[0])
         }
+        out.columns[c].physical = f.physical.clone()
+        out.columns[c].physical_type = f.typ
+        if f.physical.len() > 0 { out.columns[c].physical_width = tabular.fixed_width(f.label) }
         out.columns[c].aliases = t.aliases_of(f.id)
         out.columns[c].inside = .Some(f.inside)
         out.columns[c].mapped = t.mapped

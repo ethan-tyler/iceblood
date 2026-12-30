@@ -9,11 +9,12 @@ priv struct Layout {
     priv far: bool,
     priv cols: Vec<Option<u64>>,
     priv nests: Vec<Nest>,
+    priv error: Option<(u64, str)>,
 }
 
 priv fn layout_for(meta: parquet.FileMetaData, df: DataFile, spec: ScanSpec) -> Layout {
-    let (cols, nests) = resolve_all(meta, df, spec)
-    Layout { schema: meta.schema.clone(), same: df.same.clone(), far: df.fars.len() > 0, cols: move cols, nests: move nests }
+    let (cols, nests, error) = resolve_checked(meta, df, spec)
+    Layout { schema: meta.schema.clone(), same: df.same.clone(), far: df.fars.len() > 0, cols: move cols, nests: move nests, error: move error }
 }
 
 /// Whether `l` holds for file `df` of the same scan. The leaves follow from the schema.
