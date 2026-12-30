@@ -1,7 +1,7 @@
 /// Physical names in table sources, with conflicting names and field ids in the files.
 namespace scan
 
-priv fn exact_rows(t: tabular.Table, file: tabular.Entry, ids: Vec<i32>, ranges: Vec<IntRange>, pool: objstore.Pool, nulls: bool = false) -> Vec<Vec<Cell>>
+priv fn exact_rows(t: tabular.Table, file: tabular.Entry, ids: Vec<i32>, ranges: Vec<IntRange>, pool: objstore.Pool, nulls: bool = false, off: u64 = 0) -> Vec<Vec<Cell>>
     needs { std.sys.Fs, std.tasks.Tasks, objstore.Host } fails { ScanError }
 {
     let fields: Vec<tabular.Field> = [f.clone() for f in t.fields if ids.contains(f.id)]
@@ -10,7 +10,7 @@ priv fn exact_rows(t: tabular.Table, file: tabular.Entry, ids: Vec<i32>, ranges:
         ranges: ranges.clone(), place: .Some(fields.len()),
     }
     spec.columns.push(Column { field_id: -1, name: "", kind: .Int })
-    let r: ScanResult<SideSink> = run<SideWants, SideSink>(.Listed { table: t.clone(), files: [file.clone()], seen: 1 }, spec, pool, ScanOptions { workers: 2 }, SideWants { fields: move fields }, SideSink { rows: [RowSink { rows: [] }] })?
+    let r: ScanResult<SideSink> = run<SideWants, SideSink>(.Listed { table: t.clone(), files: [file.clone()], seen: 1 }, spec, pool, ScanOptions { workers: 2, off: off }, SideWants { fields: move fields }, SideSink { rows: [RowSink { rows: [] }] })?
     [row.clone() for (_, row) in r.sink.rows[0].rows]
 }
 
@@ -195,14 +195,16 @@ test "exact partition constants override conflicting footer bounds" {
         let d: str = objstore.slashed(tmp.path())
         let f = tabular.Field { id: 1, name: "region", typ: .Long, required: false, initial: .Null }
         let t: tabular.Table = source_table(d, exact_names([f.clone()], [(1, "p")])?, [], [1])
-        for (name, x) in [("p", 3i64), ("p", 7i64), ("other", 9i64)] {
-            let bytes: Vec<u8> = write_parquet_groups([tabular.Field { name: name.clone(), required: true, ..f.clone() }], [(1, [pqwrite.Entries { rows: 1, vals: [x] }])], pqwrite.Options {})?
+        for (name, x) in [("p", 3i64), ("p", 7i64), ("other", 9i64), ("p", 11i64)] {
+            let bytes: Vec<u8> = write_parquet_groups([tabular.Field { name: name.clone(), typ: if x == 11 { .Date } else { .Long }, required: true, ..f.clone() }], [(1, [pqwrite.Entries { rows: 1, vals: [x] }])], pqwrite.Options {})?
             let path: str = "$d/$x.parquet"
             pool.put(path, bytes)?
             for counted in [false, true] {
                 let files: Vec<tabular.Entry> = [source_file(path, bytes.len(), if counted { .Some(1) } else { .None }, [.Int(7)])]
                 if !counted { measure_all(t, mut files, [0], [1], pool)? }
-                assert exact_rows(t, files[0], [1], [IntRange { col: 0, lo: 7, hi: 7 }], pool)? == [[.One(.Int(7))]]
+                for off in [0u64, std.u64.MAX] {
+                    assert exact_rows(t, files[0], [1], [IntRange { col: 0, lo: 7, hi: 7 }], pool, false, off)? == [[.One(.Int(7))]]
+                }
                 assert tabular.entry_may_match(t, t.specs[0], files[0], [tabular.Pred { field_id: 1, lo: 7, hi: 7, names: [] }])
                 assert files[0].bounds.len() == 0
             }

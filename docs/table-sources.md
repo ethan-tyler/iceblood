@@ -226,6 +226,8 @@ Options of `ATTACH` other than `TYPE`, `READ_ONLY`, `READ_WRITE`, `DEFAULT_SCHEM
 
 ### Exact Parquet names
 
+A source-supplied identity partition takes precedence over a file column of the same name, even with counts disabled. The scan does not require the shadowed column to have the partition field's type.
+
 When a format identifies a column by its physical name, pass the result of `scan.exact_names` to `source_table` in `open`. The schema keeps its logical names and IDs for SQL, predicates, partition values and source statistics.
 
 ```blood
