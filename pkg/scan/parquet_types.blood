@@ -1,0 +1,31 @@
+/// Source restrictions on Parquet leaves, before any conversion to the table type.
+namespace scan
+
+priv fn accepts_leaf(a: tabular.ParquetType, e: parquet.SchemaElement) -> bool {
+    if e.phys_type != .Some(a.physical) || e.logical != a.logical || e.is_unsigned != a.unsigned { return false }
+    if a.length is .Some(_) && a.length != e.type_length { return false }
+    match a.logical {
+        .None => e.annotation == 0 && e.converted_type is .None,
+        .Timestamp { .. } => e.annotation == 8 && !e.missing_utc && e.unit == a.unit,
+        .Time => e.unit == a.unit,
+        .Decimal => e.precision == .Some(a.precision) && e.scale == .Some(a.scale),
+        _ => true,
+    }
+}
+
+priv fn check_parquet_types(meta: parquet.FileMetaData, df: DataFile, l: Layout, spec: ScanSpec) fails { ScanError } {
+    let leaves: Vec<u64> = [i for i in 0..meta.schema.len() if meta.schema[i].phys_type is .Some(_)]
+    for (c, allowed) in spec.parquet_types {
+        let .Some(k) = l.cols[c] else { continue }
+        if is_borrowed(l.nests, spec, c) { continue }
+        let col: view Column = spec.columns[c]
+        let e: view parquet.SchemaElement = meta.schema[leaves[k]]
+        if allowed.any(|a: tabular.ParquetType| -> bool { accepts_leaf(a, e) }) { continue }
+        let detail: str = match e.logical {
+            .Decimal => "(${e.precision ?? 0}, ${e.scale ?? 0})",
+            .Timestamp { .. } | .Time => " ${e.unit}",
+            _ => "",
+        }
+        fail .Column { name: col.name.clone(), why: "has disallowed Parquet type ${stored_as(meta.schema, leaves[k])}$detail in ${objstore.shown_url(df.url)}" }
+    }
+}

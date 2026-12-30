@@ -431,7 +431,7 @@ priv fn match_loosely(meta: parquet.FileMetaData, spec: ScanSpec, mut out: Vec<O
     let tops: Vec<u64> = []
     for c in 0..spec.columns.len() {
         let want: view Column = spec.columns[c]
-        if want.field_id > tabular.PLAIN_ID || out[c] is .Some(_) || want.nested.len() > 0 || want.part is .Some(_) { continue }
+        if want.mapped || want.field_id > tabular.PLAIN_ID || out[c] is .Some(_) || want.nested.len() > 0 || want.part is .Some(_) { continue }
         if names.len() == 0 {
             names = leaf_names(meta)
             let es: Vec<Element> = elements_of(meta.schema)
@@ -505,6 +505,7 @@ priv fn leaves_wanted(meta: parquet.FileMetaData, l: Layout, spec: ScanSpec) -> 
 }
 
 priv fn check_kinds(meta: parquet.FileMetaData, df: DataFile, l: Layout, spec: ScanSpec) fails { ScanError } {
+    if df.format == .Parquet && spec.parquet_types.len() > 0 { check_parquet_types(meta, df, l, spec)? }
     for n in l.nests {
         if n.misfit.len() > 0 { fail .Column { name: spec.columns[n.col].name.clone(), why: "has ${n.misfit} in ${objstore.shown_url(df.url)}" } }
         for p in n.pieces { if p.typed == .Unfit { fail .Column { name: spec.columns[n.col].name.clone(), why: "keeps ${if p.name.len() > 0 { "the field ${p.name}" } else { "values" }} of a variant in a way that none can have" } } }

@@ -438,6 +438,18 @@ priv fn bind(move given: ScanSpec, t: tabular.Table) -> ScanSpec fails { ScanErr
         for i in 0..preset.len() { if preset[i] { out.inner[i].within = [] } }
     }
     add_parts(mut out)
+    out.parquet_types = []
+    if t.parquet_types.len() > 0 {
+        let rules: Map<i32, u64> = Map.new()
+        for i in 0..t.parquet_types.len() {
+            let id: i32 = t.parquet_types[i].0
+            if rules.lookup(id) is .Some(_) { fail .Column { name: "$id", why: "has more than one Parquet type list" } }
+            rules.insert(id, i)
+        }
+        for c in 0..out.columns.len() {
+            if rules.lookup(out.columns[c].field_id) is .Some(i) { out.parquet_types.push((c, t.parquet_types[i].1.clone())) }
+        }
+    }
     // A nested column is put together from others only when it is delivered, so the sink can't be asked before.
     if out.columns.any({ (c: Column) -> bool => c.screened && (c.nested.len() > 0 || c.part is .Some(_)) }) {
         for c in mut out.columns {
